@@ -358,6 +358,23 @@
 	#btnStopPlay{
 		background:rgba(255,70,70,0.3); border-color:#ff4d4d; color:#fff;
 	}
+	#profile-floating{
+	  position: absolute;
+	  top: 52px;
+	  left: 50%;
+	  transform: translateX(-50%);
+	  background: rgba(0,0,0,0.65);
+	  border: 1px solid rgba(0,255,136,0.6);
+	  color: #fff;
+	  font-size: 11px;
+	  font-weight: bold;
+	  letter-spacing: 1.5px;
+	  padding: 3px 14px;
+	  border-radius: 20px;
+	  z-index: 1000;
+	  white-space: nowrap;
+	  pointer-events: none;
+	}
 </style>
 </head>
 <body>
@@ -376,6 +393,9 @@
       </div>
     </div>
   </div>
+<div id="profile-floating" style="display:none;">
+  <span id="profile-floating-text">-</span>
+</div>
 <div id="recControls">
   <button id="btnPlay" class="btn-rec-glass"><span>▶</span></button>
   <button id="btnRec" class="btn-rec-glass"><span class="rec-text">REC</span><span class="rec-dot"></span></button>
@@ -1930,6 +1950,25 @@ function updateUIStatus(state, message) {
     if (statusPopupText) { statusPopupText.textContent = 'Disconnected'; statusPopupText.style.color = '#ffb3ba'; }
     if (btnConnect) { btnConnect.textContent = 'Connect'; btnConnect.className = 'btn-action btn-conn'; }
   }
+  updateProfileFloating();
+}
+
+function updateProfileFloating(){
+  const box = document.getElementById('profile-floating');
+  const txt = document.getElementById('profile-floating-text');
+  if(!box || !txt) return;
+
+  if(isMqttConnected && currentProfile && currentProfile.name){
+    txt.textContent = currentProfile.name;
+    box.style.display = 'block';
+  } else {
+    box.style.display = 'none';
+  }
+}
+
+function handleConnectDisconnect() {
+  if (isMqttConnected || reconnectTimer) forceDisconnectMQTT();
+  else { userIntentionalDisconnect = false; connectMQTT(); }
 }
 
 function handleConnectDisconnect() {
