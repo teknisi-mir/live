@@ -1811,12 +1811,27 @@ document.getElementById('geotiff-input').addEventListener('change', async (e) =>
     bounds.maxX = bbox[2]; bounds.maxY = bbox[3];
 
     const width = image.getWidth(), height = image.getHeight();
-    const rgbData = await image.readRGB();
 
+    const MAX_SIDE = 6000;
+    const longest = Math.max(width, height);
+    const ratio = longest > MAX_SIDE ? MAX_SIDE / longest : 1;
+    const targetW = Math.max(1, Math.round(width * ratio));
+    const targetH = Math.max(1, Math.round(height * ratio));
+
+    if (ratio < 1) {
+      console.log(`GeoTIFF di-downscale: ${width}x${height} -> ${targetW}x${targetH}`);
+    }
+
+    const rgbData = await image.readRGB({
+      width: targetW,
+      height: targetH,
+      resampleMethod: 'bilinear'
+    });
+	  
     const offCanvas = document.createElement('canvas');
-    offCanvas.width = width; offCanvas.height = height;
+    offCanvas.width = targetW; offCanvas.height = targetH;
     const offCtx = offCanvas.getContext('2d');
-    const imgData = offCtx.createImageData(width, height);
+    const imgData = offCtx.createImageData(targetW, targetH);
     const data = imgData.data;
 
     let srcIdx = 0;
