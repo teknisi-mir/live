@@ -880,18 +880,22 @@ document.getElementById('btnPlay').onclick = ()=>{
   }
 };
 
-function confirmPlaybackYes(){
-  closePlaybackConfirm();
-  if(typeof forceDisconnectMQTT === 'function') forceDisconnectMQTT();
+function clearAllData(){
   nodeDataStore = {};
   dtDataStore = {};
   currentDispPeriPoints = [];
   currentGreenBoxes = [];
   currentSafeCoord = null;
   currentGeofence = null;
-	hasAutoFit = false;
+  hasAutoFit = false;
   if(typeof requestDraw === 'function') requestDraw();
   updateNodeRTKBar(); updateDtRTKBar();
+}
+	
+function confirmPlaybackYes(){
+  closePlaybackConfirm();
+  if(typeof forceDisconnectMQTT === 'function') forceDisconnectMQTT();
+  clearAllData();
   document.getElementById('popup-upload').classList.add('show');
 }
 
@@ -2231,6 +2235,7 @@ function forceDisconnectMQTT() {
   }
   isMqttConnected = false;
   updateUIStatus('disconnected');
+  clearAllData();
 }
 
 function triggerAutoReconnect(reasonText) {
