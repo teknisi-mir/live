@@ -1450,28 +1450,47 @@ function getMqttHostIp() {
   return window.location.hostname || 'localhost';
 }
 
-function loadDynamicGeoTiff() {
+async function loadDynamicGeoTiff() {
   const hostIp = getMqttHostIp();
-  const activeProfileName = (currentProfile && currentProfile.name)? currentProfile.name : 'sm6';
+  const activeProfileName = (currentProfile && currentProfile.name) ? currentProfile.name : 'sm6';
   const protocol = 'http:';
   const useCache = document.getElementById('chk-cached-map')?.checked;
 
-  let baseUrl = activeProfileName === 'demo'
-   ? 'https://gprz.my.id/maps/demo.tif'
-    : `${protocol}//${hostIp}/maps/${activeProfileName}.tif`;
+  if (activeProfileName === 'demo') {
+    const demoUrl = 'https://gprz.my.id/maps/demo.tif';
+    const finalUrl = useCache ? demoUrl : demoUrl + '?v=' + Date.now();
+    return loadGeoTiffFromUrl(finalUrl, { useCache, baseUrl: demoUrl });
+  }
 
-  let finalUrl = useCache? baseUrl : baseUrl + '?v=' + Date.now();
-  loadGeoTiffFromUrl(finalUrl, { useCache, baseUrl });
+  const localBase = `${protocol}//${hostIp}/maps/${activeProfileName}.tif`;
+  const remoteBase = `https://gprz.my.id/maps/${activeProfileName}.tif`;
+
+  const localUrl = useCache ? localBase : localBase + '?v=' + Date.now();
+  const remoteUrl = useCache ? remoteBase : remoteBase + '?v=' + Date.now();
+
+  try {
+    await loadGeoTiffFromUrl(localUrl, { useCache, baseUrl: localBase });
+	} catch (err) {
+	  console.warn(`[GeoTiff] Lokal gagal (${err.message}), fallback ke server: ${remoteUrl}`, err);
+	  const statusEl = document.getElementById('geotiff-status-text');
+	  if (statusEl) { statusEl.style.display = 'block'; statusEl.style.color = '#ffeb3b'; statusEl.textContent = 'Lokal gagal, coba server...'; }
+	  try {
+	    await loadGeoTiffFromUrl(remoteUrl, { useCache, baseUrl: remoteBase });
+	  } catch (err2) {
+	    console.error(`[GeoTiff] Server juga gagal:`, err2);
+	  }
+	}
 }
 
 async function loadGeoTiffFromUrl(url, opts = {}) {
-  const useCache = opts.useCache?? true;
+  const useCache = opts.useCache ?? true;
   const cacheKey = opts.baseUrl || url.split('?')[0];
   const statusEl = document.getElementById('geotiff-status-text');
   const btnEl = document.getElementById('btn-load-dynamic');
+  let infoShown = false;
 
   try {
-    if (typeof GeoTIFF === 'undefined') { alert("Library GeoTIFF belum siap."); return; }
+    if (typeof GeoTIFF === 'undefined') { alert("Library GeoTIFF belum siap."); throw new Error('GeoTIFF lib belum siap'); }
 
     if (statusEl) { statusEl.style.display = 'block'; statusEl.style.color = '#ffeb3b'; }
     if (btnEl) btnEl.disabled = true;
@@ -1484,18 +1503,18 @@ async function loadGeoTiffFromUrl(url, opts = {}) {
         const cache = await caches.open(MAP_CACHE_NAME);
         const cachedRes = await cache.match(cacheKey);
         if (cachedRes) {
-          statusEl.textContent = 'Loading from cache...';
+          if (statusEl) statusEl.textContent = 'Loading from cache...';
           arrayBuffer = await cachedRes.arrayBuffer();
           fromCache = true;
         }
-      } catch(e){}
+      } catch (e) {}
     }
 
     if (!arrayBuffer) {
-      statusEl.textContent = 'Downloading...';
+      if (statusEl) statusEl.textContent = 'Downloading...';
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 30000);
-      const response = await fetch(url, { signal: controller.signal, cache: useCache? 'default' : 'no-store' });
+      const response = await fetch(url, { signal: controller.signal, cache: useCache ? 'default' : 'no-store' });
       clearTimeout(timeoutId);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       arrayBuffer = await response.arrayBuffer();
@@ -1504,28 +1523,94 @@ async function loadGeoTiffFromUrl(url, opts = {}) {
         const headers = new Headers();
         headers.set('x-cached-at', new Date().toLocaleString('id-ID'));
         await cache.put(cacheKey, new Response(arrayBuffer, { headers }));
-      } catch(e){}
+      } catch (e) {}
     }
 
-    statusEl.textContent = 'Processing GeoTIFF...';
+    if (statusEl) statusEl.textContent = 'Processing GeoTIFF...';
     const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer);
     const image = await tiff.getImage();
     const bbox = image.getBoundingBox();
-    bounds.minX = bbox[0]; bounds.minY = bbox[1]; bounds.maxX = bbox[2]; bounds.maxY = bbox[3];
     const width = image.getWidth(), height = image.getHeight();
-    const rgbData = await image.readRGB();
-    const offCanvas = document.createElement('canvas');
-    offCanvas.width = width; offCanvas.height = height;
-    const offCtx = offCanvas.getContext('2d');
-    const imgData = offCtx.createImageData(width, height);
-    let srcIdx = 0;
-    for (let i = 0; i < imgData.data.length; i += 4) {
-      imgData.data[i] = rgbData[srcIdx]; imgData.data[i+1] = rgbData[srcIdx+1]; imgData.data[i+2] = rgbData[srcIdx+2];
-      imgData.data[i+3] = (rgbData[srcIdx]==0 && rgbData[srcIdx+1]==0 && rgbData[srcIdx+2]==0)? 0 : 255;
-      srcIdx += 3;
+    const geoKeys = image.getGeoKeys() || {};
+    const fd = image.fileDirectory;
+    const epsg = geoKeys.GeographicTypeGeoKey || geoKeys.ProjectedCSTypeGeoKey || null;
+    const fileName = cacheKey.split('/').pop();
+
+    const warnings = [];
+    if (!epsg) warnings.push('⚠️ CRS/EPSG tidak ada, kemungkinan koordinat LOKAL');
+    if (epsg && epsg !== 4326) warnings.push(`⚠️ EPSG:${epsg}, bukan 4326, convert dulu di Streamlit`);
+    if (Math.abs(bbox[0]) > 180 || Math.abs(bbox[1]) > 90)
+      warnings.push('⚠️ Bounds bukan lat/lon, ini UTM/meter');
+    if (Math.abs(bbox[2] - bbox[0]) < 0.000001 || Math.abs(bbox[3] - bbox[1]) < 0.000001)
+      warnings.push('⚠️ Bounds kosong / 0, georeference hilang');
+    //if (image.getSamplesPerPixel() === 1) warnings.push('⚠️ 1 band, kemungkinan colormap/grayscale');
+    if (image.getBitsPerSample() !== 8) warnings.push(`⚠️ ${image.getBitsPerSample()}-bit, bukan 8-bit`);
+
+    showGeoTiffInfo(
+`File: ${fileName} (${(arrayBuffer.byteLength/1024/1024).toFixed(2)} MB)${fromCache ? ' [cache]' : ''}
+Size: ${width} x ${height} x ${image.getSamplesPerPixel()}b, ${image.getBitsPerSample()}-bit
+EPSG: ${epsg ?? 'tidak ada'}
+Bounds: ${bbox.map(v => v.toFixed(6)).join(', ')}
+Compression: ${fd.Compression} | Photometric: ${fd.PhotometricInterpretation} | Tiled: ${!!fd.TileWidth}
+${warnings.length ? warnings.join('\n') : '✅'}`
+    );
+    infoShown = true;
+    await new Promise(r => setTimeout(r, 50));
+
+    const isLatLon =
+      bbox.every(Number.isFinite) &&
+      bbox[0] >= -180 && bbox[2] <= 180 &&
+      bbox[1] >= -90  && bbox[3] <= 90 &&
+      bbox[2] > bbox[0] && bbox[3] > bbox[1];
+
+    if (!isLatLon) {
+      setRgbProgress('⛔ RGB dihentikan: bounds bukan lat/lon');
+      throw new Error('Bounds bukan lat/lon');
     }
-    offCtx.putImageData(imgData, 0, 0);
+
+    bounds.minX = bbox[0]; bounds.minY = bbox[1];
+    bounds.maxX = bbox[2]; bounds.maxY = bbox[3];
+
+    const MAX_SIDE = 6000;
+    const longest = Math.max(width, height);
+    const ratio = longest > MAX_SIDE ? MAX_SIDE / longest : 1;
+    const targetW = Math.max(1, Math.round(width * ratio));
+    const targetH = Math.max(1, Math.round(height * ratio));
+
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = targetW; offCanvas.height = targetH;
+    const offCtx = offCanvas.getContext('2d');
+
+    const chunkRows = 512;
+    for (let y = 0; y < targetH; y += chunkRows) {
+      const h = Math.min(chunkRows, targetH - y);
+      const srcY0 = Math.floor(y * height / targetH);
+      const srcY1 = Math.max(srcY0 + 1, Math.floor((y + h) * height / targetH));
+
+      const rgbData = await image.readRGB({
+        window: [0, srcY0, width, srcY1],
+        width: targetW,
+        height: h,
+        resampleMethod: 'bilinear'
+      });
+
+      const imgData = offCtx.createImageData(targetW, h);
+      let srcIdx = 0;
+      for (let i = 0; i < imgData.data.length; i += 4) {
+        const r = rgbData[srcIdx], g = rgbData[srcIdx + 1], b = rgbData[srcIdx + 2];
+        imgData.data[i] = r; imgData.data[i + 1] = g; imgData.data[i + 2] = b;
+        imgData.data[i + 3] = (r === 0 && g === 0 && b === 0) ? 0 : 255;
+        srcIdx += 3;
+      }
+      offCtx.putImageData(imgData, 0, y);
+
+      setRgbProgress(`RGB ${Math.round((y + h) / targetH * 100)}%`);
+      await new Promise(r => requestAnimationFrame(r));
+    }
+
+    setRgbProgress('RGB 100% - Selesai');
     geoTiffImage = offCanvas;
+
     const geoHeight = bounds.maxY - bounds.minY;
     const centerX = (bounds.minX + bounds.maxX) / 2;
     const centerY = (bounds.minY + bounds.maxY) / 2;
@@ -1534,7 +1619,7 @@ async function loadGeoTiffFromUrl(url, opts = {}) {
     hasAutoFit = true;
 
     if (statusEl) {
-      if (fromCache) { statusEl.textContent = 'Loaded from cache ✅'; statusEl.style.color = '#00ff88'; setTimeout(()=>statusEl.style.display='none',1500); }
+      if (fromCache) { statusEl.textContent = 'Loaded from cache ✅'; statusEl.style.color = '#00ff88'; setTimeout(() => statusEl.style.display = 'none', 1500); }
       else { statusEl.style.display = 'none'; }
     }
     if (btnEl) btnEl.disabled = false;
@@ -1542,8 +1627,12 @@ async function loadGeoTiffFromUrl(url, opts = {}) {
 
   } catch (err) {
     console.error(err);
-    if (statusEl) { statusEl.textContent = 'Gagal: ' + err.message; statusEl.style.color = '#ffb3ba'; }
+    if (infoShown && err.message !== 'Bounds bukan lat/lon') {
+      setRgbProgress(`❌ RGB gagal: ${err.message || err}`);
+    }
+    if (statusEl) { statusEl.textContent = `Gagal [${cacheKey}]: ${err.message}`; statusEl.style.color = '#ffb3ba'; }
     if (btnEl) btnEl.disabled = false;
+    throw err;
   }
 }
 
@@ -1793,9 +1882,43 @@ function toggleGeoTiffPopup() {
   if (pop) pop.classList.toggle('show');
 }
 
+function showGeoTiffInfo(text) {
+  let d = document.getElementById('geotiff-info');
+  if (!d) {
+    d = document.createElement('div');
+    d.id = 'geotiff-info';
+    d.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:9999;background:rgba(0,0,0,.8);color:#fff;padding:8px 28px 8px 10px;font:12px monospace;white-space:pre-line;border-radius:6px;max-width:92vw';
+    document.body.appendChild(d);
+  }
+
+  d.innerHTML = '';
+
+  const info = document.createElement('div');
+  info.textContent = text;
+
+  const prog = document.createElement('div');
+  prog.id = 'rgb-progress';
+  prog.textContent = 'RGB 0%';
+  prog.style.cssText = 'margin-top:6px;color:#7cfc9a;font-weight:bold';
+
+  const btn = document.createElement('span');
+  btn.textContent = '✕';
+  btn.style.cssText = 'position:absolute;top:4px;right:8px;cursor:pointer;font-size:14px';
+  btn.onclick = () => d.remove();
+
+  d.append(info, prog, btn);
+}
+
+function setRgbProgress(text) {
+  const el = document.getElementById('rgb-progress');
+  if (el) el.textContent = text;
+}
+
 document.getElementById('geotiff-input').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
+
+  let infoShown = false;
 
   try {
     if (typeof GeoTIFF === 'undefined') {
@@ -1805,12 +1928,47 @@ document.getElementById('geotiff-input').addEventListener('change', async (e) =>
     const arrayBuffer = await file.arrayBuffer();
     const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer);
     const image = await tiff.getImage();
+
     const bbox = image.getBoundingBox();
-
-    bounds.minX = bbox[0]; bounds.minY = bbox[1];
-    bounds.maxX = bbox[2]; bounds.maxY = bbox[3];
-
     const width = image.getWidth(), height = image.getHeight();
+    const geoKeys = image.getGeoKeys() || {};
+    const fd = image.fileDirectory;
+    const epsg = geoKeys.GeographicTypeGeoKey || geoKeys.ProjectedCSTypeGeoKey || null;
+
+    const warnings = [];
+    if (!epsg) warnings.push('⚠️ CRS/EPSG tidak ada, kemungkinan koordinat LOKAL');
+    if (epsg && epsg !== 4326) warnings.push(`⚠️ EPSG:${epsg}, bukan 4326, convert di Streamlit`);
+    if (Math.abs(bbox[0]) > 180 || Math.abs(bbox[1]) > 90)
+      warnings.push('⚠️ Bounds bukan lat/lon, ini UTM/meter, convert di streamlit');
+    if (Math.abs(bbox[2] - bbox[0]) < 0.000001 || Math.abs(bbox[3] - bbox[1]) < 0.000001)
+      warnings.push('⚠️ Bounds kosong / 0, georeference hilang');
+    //if (image.getSamplesPerPixel() === 1) warnings.push('⚠️ 1 band, kemungkinan colormap/grayscale');
+    if (image.getBitsPerSample() !== 8) warnings.push(`⚠️ ${image.getBitsPerSample()}-bit, bukan 8-bit`);
+
+    showGeoTiffInfo(
+`File: ${file.name} (${(file.size/1024/1024).toFixed(2)} MB)
+Size: ${width} x ${height} x ${image.getSamplesPerPixel()}b, ${image.getBitsPerSample()}-bit
+EPSG: ${epsg ?? 'tidak ada'}
+Bounds: ${bbox.map(v => v.toFixed(6)).join(', ')}
+Compression: ${fd.Compression} | Photometric: ${fd.PhotometricInterpretation} | Tiled: ${!!fd.TileWidth}
+${warnings.length ? warnings.join('\n') : '✅'}`
+    );
+    infoShown = true;
+
+    await new Promise(r => setTimeout(r, 50));
+	const isLatLon =
+	  bbox.every(Number.isFinite) &&
+	  bbox[0] >= -180 && bbox[2] <= 180 &&
+	  bbox[1] >= -90  && bbox[3] <= 90 &&
+	  bbox[2] > bbox[0] && bbox[3] > bbox[1];
+	
+	if (!isLatLon) {
+	  setRgbProgress('⛔ RGB dihentikan: bounds bukan lat/lon');
+	  return;
+	}
+	
+	bounds.minX = bbox[0]; bounds.minY = bbox[1];
+	bounds.maxX = bbox[2]; bounds.maxY = bbox[3];
 
     const MAX_SIDE = 6000;
     const longest = Math.max(width, height);
@@ -1822,27 +1980,41 @@ document.getElementById('geotiff-input').addEventListener('change', async (e) =>
       console.log(`GeoTIFF di-downscale: ${width}x${height} -> ${targetW}x${targetH}`);
     }
 
-    const rgbData = await image.readRGB({
-      width: targetW,
-      height: targetH,
-      resampleMethod: 'bilinear'
-    });
-	  
     const offCanvas = document.createElement('canvas');
     offCanvas.width = targetW; offCanvas.height = targetH;
     const offCtx = offCanvas.getContext('2d');
-    const imgData = offCtx.createImageData(targetW, targetH);
-    const data = imgData.data;
 
-    let srcIdx = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const r = rgbData[srcIdx], g = rgbData[srcIdx + 1], b = rgbData[srcIdx + 2];
-      data[i] = r; data[i + 1] = g; data[i + 2] = b;
-      data[i + 3] = (r === 0 && g === 0 && b === 0) ? 0 : 255;
-      srcIdx += 3;
+    const chunkRows = 512;
+    for (let y = 0; y < targetH; y += chunkRows) {
+      const h = Math.min(chunkRows, targetH - y);
+      const srcY0 = Math.floor(y * height / targetH);
+      const srcY1 = Math.max(srcY0 + 1, Math.floor((y + h) * height / targetH));
+
+      const rgbData = await image.readRGB({
+        window: [0, srcY0, width, srcY1],
+        width: targetW,
+        height: h,
+        resampleMethod: 'bilinear'
+      });
+
+      const imgData = offCtx.createImageData(targetW, h);
+      const data = imgData.data;
+
+      let srcIdx = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = rgbData[srcIdx], g = rgbData[srcIdx + 1], b = rgbData[srcIdx + 2];
+        data[i] = r; data[i + 1] = g; data[i + 2] = b;
+        data[i + 3] = (r === 0 && g === 0 && b === 0) ? 0 : 255;
+        srcIdx += 3;
+      }
+
+      offCtx.putImageData(imgData, 0, y);
+
+      setRgbProgress(`RGB ${Math.round((y + h) / targetH * 100)}%`);
+      await new Promise(r => requestAnimationFrame(r));
     }
 
-    offCtx.putImageData(imgData, 0, 0);
+    setRgbProgress('RGB 100% - Selesai');
     geoTiffImage = offCanvas;
 
     const geoHeight = bounds.maxY - bounds.minY;
@@ -1858,6 +2030,12 @@ document.getElementById('geotiff-input').addEventListener('change', async (e) =>
     draw();
   } catch (err) {
     console.error(err);
+    if (infoShown) {
+      setRgbProgress(`❌ RGB gagal: ${err.message || err}`);
+    } else {
+      showGeoTiffInfo(`❌ Gagal baca TIF\nFile: ${file.name}\nError: ${err.message || err}`);
+      setRgbProgress('');
+    }
   }
 });
 
@@ -1979,11 +2157,6 @@ function updateProfileFloating(){
   } else {
     box.style.display = 'none';
   }
-}
-
-function handleConnectDisconnect() {
-  if (isMqttConnected || reconnectTimer) forceDisconnectMQTT();
-  else { userIntentionalDisconnect = false; connectMQTT(); }
 }
 
 function handleConnectDisconnect() {
@@ -3193,6 +3366,6 @@ document.querySelectorAll('.speed-txt').forEach(el=>{
 });
 
 </script>
-<footer>© 2026 GPRZ | v3.7</footer>
+<footer>© 2026 GPRZ | v3.8</footer>
 </body>
 </html>
