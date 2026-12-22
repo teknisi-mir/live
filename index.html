@@ -1467,7 +1467,7 @@ async function loadDynamicGeoTiff() {
   }
 
   const localBase = `${protocol}//${hostIp}/maps/${activeProfileName}.tif`;
-  const remoteBase = `https://gprz.my.id/maps/${activeProfileName}.tif`;
+  const remoteBase = `https://gprz.site/maps/${activeProfileName}.tif`;
 
   const localUrl = useCache ? localBase : localBase + '?v=' + Date.now();
   const remoteUrl = useCache ? remoteBase : remoteBase + '?v=' + Date.now();
