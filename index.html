@@ -374,6 +374,56 @@
 	  white-space: nowrap;
 	  pointer-events: none;
 	}
+	.btn{
+	  position:fixed;
+	  top:77px;          
+	  right:15px;        
+	  left:auto;
+	  transform:none;
+	  width:54px;        
+	  z-index:10;
+	
+	  background:none;
+	  border:none;
+	  box-shadow:none;
+	  backdrop-filter:none;
+	  -webkit-backdrop-filter:none;
+	  padding:6px 0;
+	  cursor:pointer;
+	  transition:.2s;
+	  display:flex;
+	  justify-content:center;
+	}
+	.btn:hover{
+	  background:none;
+	  transform:translateY(2px);
+	  opacity:.85;
+	}
+	.btn:active{ transform:scale(.9); }
+	.btn svg{ width:20px; height:20px; display:block; }
+	
+	@media (max-width: 600px) {
+	  .btn{ top:62px; right:10px; width:44px; }
+	  .btn svg{ width:18px; height:18px; }
+	}
+  .overlay{position:fixed;inset:0;background:rgba(2,6,23,.55);backdrop-filter:blur(6px);
+	display:none;place-items:center;z-index:20;padding:20px}
+  .overlay.show{display:grid}
+  .popup{width:100%;max-width:380px;text-align:center;padding:34px 28px;border-radius:24px;
+	background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.3);
+	backdrop-filter:blur(20px) saturate(170%);box-shadow:0 24px 60px rgba(0,0,0,.45);
+	animation:pop .25s ease}
+  @keyframes pop{from{transform:scale(.9) translateY(10px);opacity:0}}
+  .popup .icon{font-size:52px}
+  .popup h2{margin:12px 0 8px;letter-spacing:1px}
+  .popup p{opacity:.85;font-size:14px;line-height:1.6}
+  .bar{height:8px;background:rgba(255,255,255,.2);border-radius:99px;overflow:hidden;margin:20px 0}
+  .bar i{display:block;height:100%;width:68%;border-radius:99px;
+	background:repeating-linear-gradient(45deg,#facc15 0 12px,#111 12px 24px);
+	animation:move 1s linear infinite}
+  @keyframes move{to{background-position:34px 0}}
+  .close{width:100%;padding:12px;border:0;border-radius:999px;cursor:pointer;
+	background:#facc15;color:#422006;font-weight:800}	
 </style>
 </head>
 <body>
@@ -437,6 +487,43 @@
 
   <canvas id="canvas"></canvas>
   <div id="compass"><span>N</span><div class="arrow"></div></div>
+
+<button class="btn" onclick="openDownload()" title="Download">
+  <svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#fff" stroke-width="4">
+      <path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>
+    </g>
+    <g stroke="#111" stroke-width="2">
+      <path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>
+    </g>
+  </svg>
+</button>
+
+<div class="overlay" id="popup" onclick="if(event.target===this)closeDownload()">
+  <div class="popup" style="max-width:400px;width:92vw;padding:0;overflow:hidden;position:relative;border-radius:18px">
+    <button onclick="closeDownload()" title="Tutup" style="
+      position:absolute;top:6px;right:8px;z-index:2;width:24px;height:24px;
+      border:0;border-radius:50%;cursor:pointer;font-size:13px;line-height:1;
+      background:transparent;color:#64748b;opacity:.55;transition:.15s"
+      onmouseover="this.style.opacity=1;this.style.background='rgba(0,0,0,.06)'"
+      onmouseout="this.style.opacity=.55;this.style.background='transparent'">✕</button>
+
+    <div id="dl-loading" style="padding:40px 24px;color:#fff;text-align:center">
+      <div style="font-size:32px">⏳</div>
+      <p style="margin-top:10px;font-size:14px">Menghubungi server...</p>
+      <p id="dl-url" style="font-size:12px;opacity:.6;margin-top:4px"></p>
+    </div>
+
+    <div id="dl-error" style="display:none;padding:36px 24px;color:#fff;text-align:center">
+      <div style="font-size:36px">⚠️</div>
+      <h3 style="margin:10px 0">Server Tidak Merespon</h3>
+      <p id="dl-error-msg" style="font-size:13px;line-height:1.6;opacity:.8"></p>
+      <button class="close" style="margin-top:16px" onclick="openDownload()">Coba Lagi</button>
+    </div>
+
+    <iframe id="dl-frame" style="display:none;width:100%;height:408px;border:0;background:#f1f5f9"></iframe>
+  </div>
+</div>
   
 <div id="popup-geotiff">
   <div class="popup-header">
@@ -2261,6 +2348,68 @@ function onMessageArrived(message) {
 	}
 }
 
+async function tryUrl(url, ms = 3000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    return res.ok; 
+  } catch {
+    return false; 
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function openDownload() {
+  const popup = document.getElementById('popup');
+  const loading = document.getElementById('dl-loading');
+  const errorBox = document.getElementById('dl-error');
+  const frame = document.getElementById('dl-frame');
+  popup.classList.add('show');
+  loading.style.display = 'block';
+  errorBox.style.display = 'none';
+  frame.style.display = 'none';
+  frame.src = 'about:blank';
+
+  if (!currentProfile || !currentProfile.ip) {
+    return showDlError('Belum ada profil koneksi yang dipilih. Pilih profil dulu, baru download.');
+  }
+
+  const candidates = [
+    `http://${currentProfile.ip}:5000/`,
+    `http://${currentProfile.ip}/mir/`
+  ];
+
+  for (const url of candidates) {
+    document.getElementById('dl-url').textContent = 'Mencoba ' + url;
+    if (await tryUrl(url)) {
+      loading.style.display = 'none';
+      frame.src = url;
+      frame.style.display = 'block';
+      return;
+    }
+  }
+
+  showDlError(
+    `mencoba akses:<br><b>${candidates[0]}</b><br><b>${candidates[1]}</b><br><br>` +
+    `Kemungkinan service web.py belum jalan, atau Nginx belum disesuaikan.`
+  );
+}
+
+function showDlError(msg) {
+  document.getElementById('dl-loading').style.display = 'none';
+  document.getElementById('dl-frame').style.display = 'none';
+  document.getElementById('dl-error-msg').innerHTML = msg;
+  document.getElementById('dl-error').style.display = 'block';
+}
+
+function closeDownload() {
+  document.getElementById('popup').classList.remove('show');
+  document.getElementById('dl-frame').src = 'about:blank';
+}
+
+
 function processDispPeriPayload(payload) {
   const parts = payload.split(';').map(p => p.trim());
   if (parts.length < 10) return;
@@ -3370,6 +3519,6 @@ document.querySelectorAll('.speed-txt').forEach(el=>{
 });
 
 </script>
-<footer>© 2026 GPRZ | v3.8</footer>
+<footer>© 2026 GPRZ | v5.0</footer>
 </body>
 </html>
